@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Port Controller</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 40px; }
+        .container { max-width: 600px; margin: auto; }
+        input, button, select { padding: 8px; margin: 8px 0; width: 100%; }
+        pre { background: #f4f4f4; padding: 10px; }
+        table { margin: 10px 0; }
+        table td { padding: 5px; border: 1px solid #ddd; }
+        table td:first-child { background: #f9f9f9; width: 120px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h2>Port Controller</h2>
+        
+        <div>
+            <label for="mode">Query Mode:</label>
+            <select id="mode" onchange="toggleMode()">
+                <option value="port">By Port</option>
+                <option value="pid">By PID</option>
+            </select>
+        </div>
+        
+        <div id="portMode">
+            <label for="port">Port Number:</label>
+            <input type="number" id="port" placeholder="Enter port number" />
+            <button onclick="getProcessInfo()">Get Process Info</button>
+        </div>
+        
+        <div id="pidMode" style="display:none;">
+            <label for="pid">Process ID (PID):</label>
+            <input type="number" id="pid" placeholder="Enter PID" />
+            <button onclick="getPIDInfo()">Get Process Info</button>
+        </div>
+        
+        <div id="result"></div>
+    </div>
+    <script>
+        function toggleMode() {
+            const mode = document.getElementById('mode').value;
+            document.getElementById('portMode').style.display = mode === 'port' ? 'block' : 'none';
+            document.getElementById('pidMode').style.display = mode === 'pid' ? 'block' : 'none';
+            document.getElementById('result').innerHTML = '';
+        }
+        
+        async function getProcessInfo() {
+            const port = document.getElementById('port').value;
+            if (!port) return alert('Enter a port number');
+            document.getElementById('result').innerHTML = 'Loading...';
+            try {
+                const res = await fetch(`/api/process/${port}`);
+                const data = await res.json();
+                if (data.error) throw data.error;
+                document.getElementById('result').innerHTML = `
+                    <pre>PID: ${data.pid}\n${data.info}</pre>
+                    <button onclick="killProcess('${data.pid}')">Terminate Process</button>
+                `;
+            } catch (e) {
+                document.getElementById('result').innerHTML = `<span style='color:red'>${e}</span>`;
+            }
+        }
+        
+        async function getPIDInfo() {
+            const pid = document.getElementById('pid').value;
+            if (!pid) return alert('Enter a PID');
+            document.getElementById('result').innerHTML = 'Loading...';
+            try {
+                const res = await fetch(`/api/pid/${pid}`);
+                const data = await res.json();
+                if (data.error) throw data.error;
+                document.getElementById('result').innerHTML = `
+                    <h3>Process Information</h3>
+                    <table style="width:100%; border-collapse: collapse;">
+                        <tr><td><strong>Name:</strong></td><td>${data.name}</td></tr>
+                        <tr><td><strong>PID:</strong></td><td>${data.pid}</td></tr>
+                        <tr><td><strong>Memory:</strong></td><td>${data.memory}</td></tr>
+                        <tr><td><strong>Status:</strong></td><td>${data.status}</td></tr>
+                        <tr><td><strong>CPU Time:</strong></td><td>${data.cpu}</td></tr>
+                        <tr><td><strong>Ports:</strong></td><td>${data.ports.length > 0 ? data.ports.join(', ') : 'None'}</td></tr>
+                        <tr><td><strong>Command:</strong></td><td style="word-break:break-all;">${data.commandLine}</td></tr>
+                    </table>
+                    <button onclick="killProcess('${data.pid}')">Terminate Process</button>
+                `;
+            } catch (e) {
+                document.getElementById('result').innerHTML = `<span style='color:red'>${e}</span>`;
+            }
+        }
+        
+        async function killProcess(pid) {
+            if (!confirm('Are you sure you want to terminate this process?')) return;
+            document.getElementById('result').innerHTML += '<br>Terminating...';
+            try {
+                const res = await fetch(`/api/kill/${pid}`, { method: 'POST' });
+                const data = await res.json();
+                if (data.error) throw data.error;
+                document.getElementById('result').innerHTML += `<br><span style='color:green'>${data.result}</span>`;
+            } catch (e) {
+                document.getElementById('result').innerHTML += `<br><span style='color:red'>${e}</span>`;
+            }
+        }
+    </script>
+</body>
+</html>
