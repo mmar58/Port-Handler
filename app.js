@@ -1,31 +1,45 @@
 const { exec } = require('child_process');
+const os = require('os');
+const platform = os.platform();
 
 /**
- * Find the process using a specific port (Windows)
+ * Find the process using a specific port
  * @param {number} port
  * @returns {Promise<{pid: string, info: string}>}
  */
 function findProcessByPort(port) {
     return new Promise((resolve, reject) => {
-        // netstat -ano | findstr :<port>
-        exec(`netstat -ano | findstr :${port}`, (err, stdout, stderr) => {
-            if (err || !stdout) return reject('No process found on port ' + port);
-            // Parse output to get PID
-            const lines = stdout.trim().split('\n');
-            for (const line of lines) {
-                const parts = line.trim().split(/\s+/);
-                if (parts.length >= 5) {
-                    const pid = parts[4];
-                    // Get process info
-                    exec(`tasklist /FI "PID eq ${pid}"`, (err2, stdout2) => {
-                        if (err2 || !stdout2) return reject('Could not get process info');
-                        resolve({ pid, info: stdout2 });
-                    });
-                    return;
+        if (platform === 'win32') {
+            // netstat -ano | findstr :<port>
+            exec(`netstat -ano | findstr :${port}`, (err, stdout, stderr) => {
+                if (err || !stdout) return reject('No process found on port ' + port);
+                // Parse output to get PID
+                const lines = stdout.trim().split('\n');
+                for (const line of lines) {
+                    const parts = line.trim().split(/\s+/);
+                    if (parts.length >= 5) {
+                        const pid = parts[4];
+                        // Get process info
+                        exec(`tasklist /FI "PID eq ${pid}"`, (err2, stdout2) => {
+                            if (err2 || !stdout2) return reject('Could not get process info');
+                            resolve({ pid, info: stdout2 });
+                        });
+                        return;
+                    }
                 }
-            }
-            reject('No process found on port ' + port);
-        });
+                reject('No process found on port ' + port);
+            });
+        } else {
+            exec(`lsof -i :${port} -t`, (err, stdout) => {
+                if (err || !stdout) return reject('No process found on port ' + port);
+                const pid = stdout.trim().split('\n')[0];
+                if (!pid) return reject('No process found on port ' + port);
+                exec(`ps -p ${pid}`, (err2, stdout2) => {
+                    if (err2 || !stdout2) return reject('Could not get process info');
+                    resolve({ pid, info: stdout2 });
+                });
+            });
+        }
     });
 }
 
@@ -37,39 +51,82 @@ function findProcessByPort(port) {
 function getProcessInfoByPID(pid) {
     return new Promise(async (resolve, reject) => {
         try {
-            // Get basic process info
-            const basicInfo = await new Promise((res, rej) => {
-                exec(`tasklist /FI "PID eq ${pid}" /FO CSV /V`, (err, stdout) => {
-                    if (err || !stdout) return rej('Process not found');
-                    const lines = stdout.trim().split('\n');
-                    if (lines.length < 2) return rej('Process not found');
-                    const data = lines[1].split('","').map(s => s.replace(/"/g, ''));
-                    res({
-                        name: data[0],
-                        pid: data[1],
-                        memory: data[4],
-                        status: data[5],
-                        cpu: data[6] || 'N/A',
-                        commandLine: data[8] || 'N/A'
+            if (platform === 'win32') {
+                // Get basic process info
+                const basicInfo = await new Promise((res, rej) => {
+                    exec(`tasklist /FI "PID eq ${pid}" /FO CSV /V`, (err, stdout) => {
+                        if (err || !stdout) return rej('Process not found');
+                        const lines = stdout.trim().split('\n');
+                        if (lines.length < 2) return rej('Process not found');
+                        const data = lines[1].split('","').map(s => s.replace(/"/g, ''));
+                        res({
+                            name: data[0],
+                            pid: data[1],
+                            memory: data[4],
+                            status: data[5],
+                            cpu: data[6] || 'N/A',
+                            commandLine: data[8] || 'N/A'
+                        });
                     });
                 });
-            });
 
-            // Get ports used by this process
-            const ports = await new Promise((res) => {
-                exec(`netstat -ano | findstr ${pid}`, (err, stdout) => {
-                    if (err || !stdout) return res([]);
-                    const portList = [];
-                    const lines = stdout.trim().split('\n');
-                    for (const line of lines) {
-                        const match = line.match(/:([0-9]+)/);
-                        if (match) portList.push(match[1]);
-                    }
-                    res([...new Set(portList)]); // Remove duplicates
+                // Get ports used by this process
+                const ports = await new Promise((res) => {
+                    exec(`netstat -ano | findstr ${pid}`, (err, stdout) => {
+                        if (err || !stdout) return res([]);
+                        const portList = [];
+                        const lines = stdout.trim().split('\n');
+                        for (const line of lines) {
+                            const match = line.match(/:([0-9]+)/);
+                            if (match) portList.push(match[1]);
+                        }
+                        res([...new Set(portList)]); // Remove duplicates
+                    });
                 });
-            });
 
-            resolve({ ...basicInfo, ports });
+                resolve({ ...basicInfo, ports });
+            } else {
+                // Get basic process info on Unix
+                const basicInfo = await new Promise((res, rej) => {
+                    exec(`ps -p ${pid} -o comm,pmem,stat,pcpu,args`, (err, stdout) => {
+                        if (err || !stdout) return rej('Process not found');
+                        const lines = stdout.trim().split('\n');
+                        if (lines.length < 2) return rej('Process not found');
+                        const dataLine = lines[1].trim();
+                        const parts = dataLine.split(/\s+/);
+                        const name = parts[0];
+                        const memory = parts[1] + '%';
+                        const status = parts[2];
+                        const cpu = parts[3] + '%';
+                        const commandLine = parts.slice(4).join(' ');
+                        res({
+                            name,
+                            pid,
+                            memory,
+                            status,
+                            cpu,
+                            commandLine
+                        });
+                    });
+                });
+
+                // Get ports used by this process on Unix
+                const ports = await new Promise((res) => {
+                    exec(`lsof -a -p ${pid} -i -P -n`, (err, stdout) => {
+                        if (err || !stdout) return res([]);
+                        const portList = [];
+                        const lines = stdout.trim().split('\n');
+                        for (let i = 1; i < lines.length; i++) {
+                            const line = lines[i];
+                            const match = line.match(/:([0-9]+)/);
+                            if (match) portList.push(match[1]);
+                        }
+                        res([...new Set(portList)]);
+                    });
+                });
+
+                resolve({ ...basicInfo, ports });
+            }
         } catch (e) {
             reject(e);
         }
@@ -77,16 +134,23 @@ function getProcessInfoByPID(pid) {
 }
 
 /**
- * Kill a process by PID (Windows)
+ * Kill a process by PID
  * @param {string} pid
  * @returns {Promise<string>}
  */
 function killProcess(pid) {
     return new Promise((resolve, reject) => {
-        exec(`taskkill /PID ${pid} /F`, (err, stdout, stderr) => {
-            if (err) return reject('Failed to kill process');
-            resolve(stdout);
-        });
+        if (platform === 'win32') {
+            exec(`taskkill /PID ${pid} /F`, (err, stdout, stderr) => {
+                if (err) return reject('Failed to kill process');
+                resolve(stdout);
+            });
+        } else {
+            exec(`kill -9 ${pid}`, (err, stdout, stderr) => {
+                if (err) return reject('Failed to kill process');
+                resolve(`Process ${pid} terminated.`);
+            });
+        }
     });
 }
 
